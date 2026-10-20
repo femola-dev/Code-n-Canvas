@@ -22,17 +22,20 @@ function isPosition(value: unknown): value is Position {
   return [x, y].every((n) => typeof n === "number" && Number.isFinite(n) && Math.abs(n) <= POSITION_LIMIT)
 }
 
-/** The saved positions of current builds. Stale ids, bad values, unknown versions and broken storage are ignored. */
-export function loadPositions(currentIds: Set<string>): Map<string, Position> {
+/**
+ * The saved positions of current builds. Stale ids, bad values, unknown versions and broken storage are ignored, and
+ * so is everything saved against a different layout: when the layout in source changes, it wins.
+ */
+export function loadPositions(currentIds: Set<string>, layout: string): Map<string, Position> {
   const positions = new Map<string, Position>()
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY)
     if (!raw || raw.length > MAX_STORED_LENGTH) return positions
     const parsed = JSON.parse(raw) as unknown
     if (!parsed || typeof parsed !== "object") return positions
-    const { v, positions: stored } = parsed as { v?: unknown; positions?: unknown }
+    const { v, layout: savedLayout, positions: stored } = parsed as { v?: unknown; layout?: unknown; positions?: unknown }
     // Version 1 is the only format so far. Anything else falls back to the registry's placement.
-    if (v !== STORAGE_VERSION || !stored || typeof stored !== "object") return positions
+    if (v !== STORAGE_VERSION || savedLayout !== layout || !stored || typeof stored !== "object") return positions
     for (const [id, value] of Object.entries(stored as Record<string, unknown>).slice(0, MAX_POSITIONS)) {
       if (ID_PATTERN.test(id) && currentIds.has(id) && isPosition(value)) positions.set(id, clampPosition(value))
     }
@@ -42,13 +45,13 @@ export function loadPositions(currentIds: Set<string>): Map<string, Position> {
   return positions
 }
 
-export function savePositions(positions: Map<string, Position>) {
+export function savePositions(positions: Map<string, Position>, layout: string) {
   try {
     const stored: Record<string, Position> = {}
     for (const [id, position] of [...positions].slice(0, MAX_POSITIONS)) {
       if (ID_PATTERN.test(id)) stored[id] = clampPosition(position)
     }
-    const raw = JSON.stringify({ v: STORAGE_VERSION, positions: stored })
+    const raw = JSON.stringify({ v: STORAGE_VERSION, layout, positions: stored })
     if (raw.length <= MAX_STORED_LENGTH) window.localStorage.setItem(STORAGE_KEY, raw)
   } catch {
     // Storage is unavailable or full: positions last until reload.

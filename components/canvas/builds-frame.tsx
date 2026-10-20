@@ -28,6 +28,11 @@ const hostStyle: React.CSSProperties = {
   background: "transparent",
 }
 
+/** Whether the Builds canvas is dark, for canvas-drawn parts that take a system's colours. */
+export function useBuildsTheme() {
+  return React.useContext(SlotContext).dark
+}
+
 /** Where a build's markup lands on the canvas: a box in the build's system scope, at its intended size. */
 export function BuildSlot({ id, system, height }: { id: string; system: SystemId; height?: number }) {
   const { register, dark } = React.useContext(SlotContext)

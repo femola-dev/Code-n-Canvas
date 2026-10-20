@@ -6,7 +6,7 @@ export type Camera = { x: number; y: number; z: number }
 /** A size, or a box in world coordinates when it has an origin. A freeform world can extend left of or above 0. */
 export type Bounds = { x?: number; y?: number; width: number; height: number }
 
-export const MIN_ZOOM = 0.1
+export const MIN_ZOOM = 0.04
 export const MAX_ZOOM = 3
 export const DEFAULT_CAMERA: Camera = { x: 48, y: 48, z: 1 }
 

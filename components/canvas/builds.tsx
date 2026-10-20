@@ -3,6 +3,7 @@
 import type { ReactNode } from "react"
 
 import { havenverifyBuilds } from "@/components/havenverify/builds"
+import { havenverifyGrid } from "@/components/havenverify/flows"
 
 import type { SystemId } from "./types"
 
@@ -16,8 +17,10 @@ import type { SystemId } from "./types"
  *   menus, dialogs and toasts keep the system's look.
  * - `width` is the preview's intended width in px (720 by default); `height` fixes its height, and the preview
  *   scrolls inside it. Without a height it is as tall as its content.
- * - `x` and `y` place a new build. Without them it goes into empty space below the others. Once you move a build,
- *   the position you dragged it to wins.
+ * - `grid` places it in a cell of the flow layout: rows are roles, columns follow the flow. Row heights and column
+ *   widths come from the measured builds. `x` and `y` place it at an exact point instead. Without either it goes into
+ *   empty space below the others. Once you move a build, the position you dragged it to wins, until the layout in
+ *   source changes.
  */
 export type Build = {
   id: string
@@ -25,6 +28,7 @@ export type Build = {
   system: SystemId
   width?: number
   height?: number
+  grid?: { row: number; column: number }
   x?: number
   y?: number
   node: ReactNode
@@ -42,4 +46,4 @@ export type Build = {
 //       <CardFooter><Button size="sm">Promote</Button></CardFooter>
 //     </Card>
 //   ) },
-export const builds: Build[] = [...havenverifyBuilds]
+export const builds: Build[] = [...havenverifyBuilds.map((build) => ({ ...build, grid: build.grid ?? havenverifyGrid[build.id] }))]

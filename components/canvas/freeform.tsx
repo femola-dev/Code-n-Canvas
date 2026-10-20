@@ -3,6 +3,7 @@
 import * as React from "react"
 import { GripVerticalIcon } from "lucide-react"
 
+import { type BeamsHandle, type Box, FlowBeams } from "./beams"
 import type { Bounds } from "./camera"
 import { type Build, builds } from "./builds"
 import { BuildSlot } from "./builds-frame"
@@ -17,12 +18,19 @@ const DEFAULT_WIDTH = 720
 const GAP = 80
 // The shape the first automatic placement aims for, height over width, so a fit fills a landscape screen.
 const TARGET_ASPECT = 0.6
+// Room between the cells of the flow layout, wide enough for connectors to run through without touching a build.
+const GRID_GAP_X = 360
+const GRID_GAP_Y = 360
 const KEY_STEP = 8
 const KEY_STEP_LARGE = 48
 
 type Size = { width: number; height: number }
 
 const widthOf = (build: Build) => build.width ?? DEFAULT_WIDTH
+
+// Changes whenever the layout in source does, so a new layout replaces positions saved against the old one.
+// The leading tag versions how the layout is computed; bump it when placement rules change.
+const LAYOUT_KEY = JSON.stringify(["flow-grid-1", ...builds.map((build) => [build.id, build.grid?.row, build.grid?.column, build.x, build.y, build.width])])
 
 if (process.env.NODE_ENV !== "production") {
   const ids = new Set<string>()
@@ -63,8 +71,47 @@ function boundsOf(boxes: { position: Position; size: Size }[]): Bounds | null {
   return { x: left, y: top, width: right - left, height: bottom - top }
 }
 
-/** Places the builds that have no position yet into empty space, without moving any that do. */
+/** The point of each grid cell: columns as wide as their widest build, rows as tall as their tallest. */
+function gridPositions(sizes: Map<string, Size>) {
+  const columns = new Map<number, number>()
+  const rows = new Map<number, number>()
+  for (const build of builds) {
+    if (!build.grid) continue
+    const size = sizes.get(build.id) ?? { width: widthOf(build), height: 0 }
+    columns.set(build.grid.column, Math.max(columns.get(build.grid.column) ?? 0, size.width))
+    rows.set(build.grid.row, Math.max(rows.get(build.grid.row) ?? 0, size.height))
+  }
+  const offsets = (spans: Map<number, number>, gap: number) => {
+    const at = new Map<number, number>()
+    let next = 0
+    for (const index of [...spans.keys()].sort((a, b) => a - b)) {
+      at.set(index, next)
+      next += spans.get(index)! + gap
+    }
+    return at
+  }
+  const x = offsets(columns, GRID_GAP_X)
+  const y = offsets(rows, GRID_GAP_Y)
+  return new Map(builds.flatMap((build) => (build.grid ? [[build.id, { x: x.get(build.grid.column)!, y: y.get(build.grid.row)! }] as const] : [])))
+}
+
+/** Places the builds that have no position yet, without moving any that do: grid builds in their cell, the rest
+ * into empty space below everything. */
 function placeNew(pending: Build[], placed: Map<string, Position>, sizes: Map<string, Size>) {
+  const cells = gridPositions(sizes)
+  const result = new Map<string, Position>()
+  for (const build of pending) {
+    const cell = cells.get(build.id)
+    if (cell) result.set(build.id, cell)
+  }
+  const rest = pending.filter((build) => !result.has(build.id))
+  if (rest.length === 0) return result
+  const known = new Map([...placed, ...result])
+  for (const [id, position] of shelve(rest, known, sizes)) result.set(id, position)
+  return result
+}
+
+function shelve(pending: Build[], placed: Map<string, Position>, sizes: Map<string, Size>) {
   const items = pending.map((build) => ({ id: build.id, size: sizes.get(build.id)! }))
   const existing = boundsOf([...placed].map(([id, position]) => ({ position, size: sizes.get(id) ?? { width: 0, height: 0 } })))
   const widest = Math.max(...items.map((item) => item.size.width))
@@ -85,9 +132,15 @@ export function FreeformWorld({ camera, muted }: { camera: CameraController; mut
   const initialized = React.useRef(false)
   const nodes = React.useRef(new Map<string, HTMLDivElement>())
 
+  // The layout the current positions belong to. Positions are only ever saved under it, so an open page that has
+  // not caught up with a new layout cannot save its old positions under the new one.
+  const layout = React.useRef<string | null>(null)
+
+  // Loads positions, and loads them again when the layout in source changes, even on a page that is already open.
   React.useEffect(() => {
+    layout.current = LAYOUT_KEY
     const ids = new Set(builds.map((build) => build.id))
-    const saved = loadPositions(ids)
+    const saved = loadPositions(ids, LAYOUT_KEY)
     for (const build of builds) {
       if (!saved.has(build.id) && build.x !== undefined && build.y !== undefined) {
         saved.set(build.id, clampPosition({ x: build.x, y: build.y }))
@@ -95,7 +148,7 @@ export function FreeformWorld({ camera, muted }: { camera: CameraController; mut
     }
     // Reading storage is the external system this effect syncs from; it only runs once.
     setPositions(saved) // eslint-disable-line react-hooks/set-state-in-effect
-  }, [])
+  }, [LAYOUT_KEY]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // One observer for every item, attached as items mount, so builds added later are measured too.
   const observer = React.useRef<ResizeObserver | null>(null)
@@ -135,7 +188,9 @@ export function FreeformWorld({ camera, muted }: { camera: CameraController; mut
 
   // Builds without a position wait, hidden, until they are measured; then they go into empty space together.
   const pending = positions ? builds.filter((build) => !positions.has(build.id)) : []
-  const ready = pending.length > 0 && pending.every((build) => sizes.has(build.id))
+  // A grid cell's place depends on every grid build's size, so those all need measuring first.
+  const ready =
+    pending.length > 0 && pending.every((build) => sizes.has(build.id)) && builds.every((build) => !build.grid || sizes.has(build.id))
   if (positions && ready) {
     const next = new Map(positions)
     for (const [id, position] of placeNew(pending, positions, sizes)) next.set(id, position)
@@ -160,7 +215,7 @@ export function FreeformWorld({ camera, muted }: { camera: CameraController; mut
     }
     placedIds.current = new Set(builds.map((build) => build.id))
     initialized.current = true
-    savePositions(positions)
+    if (layout.current) savePositions(positions, layout.current)
   }, [bounds, positions, sizes, camera])
 
   const commit = React.useCallback((id: string, position: Position) => {
@@ -176,10 +231,31 @@ export function FreeformWorld({ camera, muted }: { camera: CameraController; mut
     setOrder((previous) => (previous[previous.length - 1] === id ? previous : [...previous.filter((x) => x !== id), id]))
   }, [])
 
+  // The flows between builds follow every committed position, and the dragged build's live one.
+  const beams = React.useRef<BeamsHandle>(null)
+  const boxes = React.useMemo(() => {
+    const map = new Map<string, Box>()
+    if (!positions || waiting > 0) return map
+    for (const build of builds) {
+      const position = positions.get(build.id)
+      const size = sizes.get(build.id)
+      if (position && size) map.set(build.id, { ...position, ...size })
+    }
+    return map
+  }, [positions, sizes, waiting])
+  const onDragFrame = React.useCallback(
+    (id: string, position: Position) => {
+      const size = sizes.get(id)
+      if (size) beams.current?.preview(id, { ...position, ...size })
+    },
+    [sizes],
+  )
+
   const instructionsId = React.useId()
 
   return (
     <>
+      <FlowBeams ref={beams} boxes={boxes} />
       <p id={instructionsId} className="sr-only">
         Drag the handle to move this build, or use the arrow keys. Hold Shift with an arrow key to move farther.
       </p>
@@ -197,6 +273,7 @@ export function FreeformWorld({ camera, muted }: { camera: CameraController; mut
             onMeasure={measure}
             onCommit={commit}
             onRaise={raise}
+            onDragFrame={onDragFrame}
           />
         )
       })}
@@ -214,9 +291,10 @@ type FreeformItemProps = {
   onMeasure: (id: string, node: HTMLDivElement | null) => void
   onCommit: (id: string, position: Position) => void
   onRaise: (id: string) => void
+  onDragFrame: (id: string, position: Position) => void
 }
 
-function FreeformItem({ build, position, zIndex, muted, camera, instructionsId, onMeasure, onCommit, onRaise }: FreeformItemProps) {
+function FreeformItem({ build, position, zIndex, muted, camera, instructionsId, onMeasure, onCommit, onRaise, onDragFrame }: FreeformItemProps) {
   const wrapper = React.useRef<HTMLDivElement | null>(null)
   const drag = React.useRef<{ pointerId: number; startX: number; startY: number; from: Position; to: Position; frame: number | null } | null>(null)
   const x = position?.x ?? 0
@@ -265,6 +343,7 @@ function FreeformItem({ build, position, zIndex, muted, camera, instructionsId, 
       active.frame = requestAnimationFrame(() => {
         active.frame = null
         paint(active.to)
+        onDragFrame(build.id, active.to)
       })
     }
   }
