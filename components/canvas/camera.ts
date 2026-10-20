@@ -1,8 +1,10 @@
-// Camera math and persistence for the component canvas. Only the camera is saved, never group positions.
+// Camera math and camera persistence for the component canvas. Item positions on the freeform canvas are saved
+// separately, in freeform-store.ts.
 
 export type Camera = { x: number; y: number; z: number }
 
-export type Bounds = { width: number; height: number }
+/** A size, or a box in world coordinates when it has an origin. A freeform world can extend left of or above 0. */
+export type Bounds = { x?: number; y?: number; width: number; height: number }
 
 export const MIN_ZOOM = 0.1
 export const MAX_ZOOM = 3
@@ -29,12 +31,15 @@ export function clampCamera(camera: Camera, world: Bounds, viewport: Bounds): Ca
   const z = clampZoom(camera.z)
   const w = world.width * z
   const h = world.height * z
+  const ox = (world.x ?? 0) * z
+  const oy = (world.y ?? 0) * z
   const keepX = Math.min(KEEP_VISIBLE, w)
   const keepY = Math.min(KEEP_VISIBLE, h)
+  // Clamp where the world's box lands on screen, then shift back by its origin.
   return {
     z,
-    x: Math.min(viewport.width - keepX, Math.max(keepX - w, camera.x)),
-    y: Math.min(viewport.height - keepY, Math.max(keepY - h, camera.y)),
+    x: Math.min(viewport.width - keepX, Math.max(keepX - w, camera.x + ox)) - ox,
+    y: Math.min(viewport.height - keepY, Math.max(keepY - h, camera.y + oy)) - oy,
   }
 }
 
@@ -53,8 +58,8 @@ export function fitCamera(world: Bounds, viewport: Bounds, padding = 48, bottomI
   const z = clampZoom(Math.min(availW / world.width, availH / world.height, 1))
   return {
     z,
-    x: (viewport.width - world.width * z) / 2,
-    y: padding + (availH - world.height * z) / 2,
+    x: (viewport.width - world.width * z) / 2 - (world.x ?? 0) * z,
+    y: padding + (availH - world.height * z) / 2 - (world.y ?? 0) * z,
   }
 }
 

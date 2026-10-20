@@ -5,14 +5,14 @@ import { createPortal } from "react-dom"
 
 import { builds } from "./builds"
 import { systemOrder, systems } from "./systems"
-import type { CanvasGroup, SystemId } from "./types"
+import type { SystemId } from "./types"
 
 // Builds from different systems share one canvas, but a system's styles must not reach another's markup. So each
 // build renders, in React, under its own system's providers, which live outside the zoomed world in a host scoped
 // to that system; a portal then places its markup into a slot on the canvas that carries the same scope. Menus and
-// dialogs open in the host, at screen size, with the right tokens.
+// dialogs open in the host, at screen size, with the right tokens. Moving a slot never remounts the build.
 
-type SlotContextValue = { register: (index: number, node: HTMLElement | null) => void; dark: boolean }
+type SlotContextValue = { register: (id: string, node: HTMLElement | null) => void; dark: boolean }
 
 const SlotContext = React.createContext<SlotContextValue>({ register: () => undefined, dark: false })
 
@@ -28,9 +28,10 @@ const hostStyle: React.CSSProperties = {
   background: "transparent",
 }
 
-function BuildSlot({ index, system }: { index: number; system: SystemId }) {
+/** Where a build's markup lands on the canvas: a box in the build's system scope, at its intended size. */
+export function BuildSlot({ id, system, height }: { id: string; system: SystemId; height?: number }) {
   const { register, dark } = React.useContext(SlotContext)
-  const ref = React.useCallback((node: HTMLDivElement | null) => register(index, node), [register, index])
+  const ref = React.useCallback((node: HTMLDivElement | null) => register(id, node), [register, id])
   const { className, background } = systems[system]
   return (
     <div
@@ -38,26 +39,19 @@ function BuildSlot({ index, system }: { index: number; system: SystemId }) {
       className={className}
       data-theme={dark ? "dark" : undefined}
       // A system's base can give its scope a full-screen height, as Quartz does for <body>.
-      style={{ minHeight: 0, background, borderRadius: 12, overflow: "hidden" }}
+      style={{ minHeight: 0, height, overflow: height ? "auto" : undefined, background }}
     />
   )
 }
 
-/** One group per build, titled with the build's name and labelled with the system it uses. */
-export const buildGroups: CanvasGroup[] = builds.map((build, index) => ({
-  title: build.title,
-  wide: build.wide,
-  columns: 1,
-  examples: [{ label: systems[build.system].name, node: <BuildSlot index={index} system={build.system} /> }],
-}))
-
 export function BuildsFrame({ dark, children }: { dark: boolean; children: React.ReactNode }) {
-  const [slots, setSlots] = React.useState<(HTMLElement | null)[]>([])
-  const register = React.useCallback((index: number, node: HTMLElement | null) => {
+  const [slots, setSlots] = React.useState<ReadonlyMap<string, HTMLElement>>(new Map())
+  const register = React.useCallback((id: string, node: HTMLElement | null) => {
     setSlots((previous) => {
-      if (previous[index] === node) return previous
-      const next = [...previous]
-      next[index] = node
+      if ((previous.get(id) ?? null) === node) return previous
+      const next = new Map(previous)
+      if (node) next.set(id, node)
+      else next.delete(id)
       return next
     })
   }, [])
@@ -67,7 +61,7 @@ export function BuildsFrame({ dark, children }: { dark: boolean; children: React
     <SlotContext.Provider value={value}>
       {children}
       {systemOrder.map((system) => {
-        const mine = builds.flatMap((build, index) => (build.system === system ? [{ build, index }] : []))
+        const mine = builds.filter((build) => build.system === system)
         if (mine.length === 0) return null
         const { className, PortalProvider, catalog } = systems[system]
         const { Providers } = catalog
@@ -75,9 +69,9 @@ export function BuildsFrame({ dark, children }: { dark: boolean; children: React
           <div key={system} className={className} data-theme={dark ? "dark" : undefined} style={hostStyle}>
             <PortalProvider>
               <Providers>
-                {mine.map(({ build, index }) => {
-                  const slot = slots[index]
-                  return slot ? createPortal(build.node, slot, String(index)) : null
+                {mine.map((build) => {
+                  const slot = slots.get(build.id)
+                  return slot ? createPortal(build.node, slot, build.id) : null
                 })}
               </Providers>
             </PortalProvider>
